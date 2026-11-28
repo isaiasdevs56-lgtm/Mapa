@@ -1,0 +1,672 @@
+<roblox version="4"><Item class="Model" referent="RBX38"><Properties><string name="Name">INSTALAR_JuegoRobaHuevos</string></Properties><Item class="StringValue" referent="RBX30"><Properties><string name="Name">LEEME</string><string name="Value">INSTALACION (arrastra cada carpeta/objeto a su servicio con el mismo nombre):
+1) ServerScriptService -&gt; arrastra GameServer y DataService.
+2) ReplicatedStorage -&gt; arrastra las carpetas Remotes y ModelDefs.
+3) StarterGui -&gt; arrastra JuegoUI.
+4) Borra este modelo INSTALAR cuando termines.
+5) Game Settings &gt; Security &gt; activa Enable Studio Access to API Services (para guardar).
+6) Dale a Play.
+Los huevos se editan en ReplicatedStorage &gt; ModelDefs (Nombre, Precio, Ingreso, Color).</string></Properties></Item><Item class="Folder" referent="RBX33"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script" referent="RBX31"><Properties><string name="Name">GameServer</string><ProtectedString name="Source"><![CDATA[-- GameServer: mapa, 6 bases, huevos que dan dinero, jefe, robo, tienda y guardado.
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local SSS = game:GetService("ServerScriptService")
+local PathfindingService = game:GetService("PathfindingService")
+local RunService = game:GetService("RunService")
+
+if script.Parent ~= SSS then
+	warn("[GameServer] Mueve este Script a ServerScriptService")
+	return
+end
+
+local DataService = require(SSS:WaitForChild("DataService"))
+local remotes = RS:WaitForChild("Remotes")
+local buyRemote = remotes:WaitForChild("BuyModel")
+local notifyRemote = remotes:WaitForChild("Notify")
+local defs = RS:WaitForChild("ModelDefs")
+
+-- Los modelos se leen de ReplicatedStorage > ModelDefs (editables desde Studio)
+local MODELS = {}
+for i = 1, #defs:GetChildren() do
+	local d = defs:WaitForChild(tostring(i))
+	MODELS[i] = { name = d.Nombre.Value, price = d.Precio.Value, income = d.Ingreso.Value, color = d.Color.Value }
+end
+local GREEN, RED, YELLOW = Color3.fromRGB(70, 210, 90), Color3.fromRGB(240, 70, 70), Color3.fromRGB(255, 200, 60)
+
+-- Quitar Baseplate y Spawn por defecto
+for _, n in { "Baseplate", "SpawnLocation" } do
+	local o = workspace:FindFirstChild(n)
+	if o then o:Destroy() end
+end
+
+-- Estado
+local info = {} -- [modelo] = {slot, ownerId, carried}
+local carrying = {} -- [jugador] = modelo
+local bases, playerBase, lastBuy, lastCatch = {}, {}, {}, {}
+
+local function notify(player, text, color)
+	notifyRemote:FireClient(player, text, color or YELLOW)
+end
+
+local function getHRP(plr)
+	local char = plr.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hum and hum.Health > 0 and hrp then return hrp end
+	return nil
+end
+
+local function part(parent, name, size, cf, color, shape)
+	local p = Instance.new("Part")
+	p.Name, p.Size, p.CFrame, p.Color = name, size, cf, color
+	p.Anchored = true
+	p.Material = Enum.Material.Plastic
+	p.TopSurface, p.LeftSurface, p.RightSurface = Enum.SurfaceType.Studs, Enum.SurfaceType.Studs, Enum.SurfaceType.Studs
+	p.FrontSurface, p.BackSurface = Enum.SurfaceType.Studs, Enum.SurfaceType.Studs
+	if shape then p.Shape = shape end
+	p.Parent = parent
+	return p
+end
+
+local function billboard(parent, text, size, offset, color)
+	local bb = Instance.new("BillboardGui")
+	bb.Size, bb.StudsOffsetWorldSpace, bb.MaxDistance = size, offset, 200
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.fromScale(1, 1)
+	l.BackgroundTransparency = 1
+	l.Text, l.TextColor3 = text, color or Color3.new(1, 1, 1)
+	l.Font = Enum.Font.FredokaOne
+	l.TextScaled = true
+	l.TextStrokeTransparency = 0
+	l.Parent = bb
+	bb.Parent = parent
+	return l
+end
+
+---------------------------------------------------------------------
+-- MAPA Y BASES
+---------------------------------------------------------------------
+local world = Instance.new("Folder")
+world.Name = "Mundo"
+world.Parent = workspace
+part(world, "Suelo", Vector3.new(320, 2, 320), CFrame.new(0, -1, 0), Color3.fromRGB(96, 190, 80))
+local arena = part(world, "ZonaJefe", Vector3.new(50, 0.4, 50), CFrame.new(0, 0.2, 0), Color3.fromRGB(150, 40, 40))
+billboard(arena, "ZONA DEL JEFE", UDim2.fromOffset(220, 50), Vector3.new(0, 16, 0), RED)
+
+local BASE_COLORS = {
+	Color3.fromRGB(235, 70, 70), Color3.fromRGB(70, 140, 255), Color3.fromRGB(80, 200, 90),
+	Color3.fromRGB(250, 210, 50), Color3.fromRGB(170, 90, 255), Color3.fromRGB(255, 150, 40),
+}
+for i = 1, 6 do
+	local ang = math.rad((i - 1) * 60)
+	local pos = Vector3.new(math.sin(ang) * 95, 0, -math.cos(ang) * 95)
+	local cf = CFrame.lookAt(pos, Vector3.new(0, 0, 0))
+	local c = BASE_COLORS[i]
+	local dark = c:Lerp(Color3.new(0, 0, 0), 0.25)
+	local folder = Instance.new("Folder")
+	folder.Name = "Base" .. i
+	folder.Parent = world
+	part(folder, "Piso", Vector3.new(44, 1, 44), cf * CFrame.new(0, 0.5, 0), c)
+	part(folder, "MuroFondo", Vector3.new(44, 6, 1), cf * CFrame.new(0, 4, 22), dark)
+	part(folder, "MuroIzq", Vector3.new(1, 6, 44), cf * CFrame.new(-22, 4, 0), dark)
+	part(folder, "MuroDer", Vector3.new(1, 6, 44), cf * CFrame.new(22, 4, 0), dark)
+
+	local sp = Instance.new("SpawnLocation")
+	sp.Name, sp.Size, sp.CFrame = "Spawn", Vector3.new(6, 1, 6), cf * CFrame.new(0, 1.5, -14)
+	sp.Anchored, sp.Neutral, sp.Duration, sp.Color = true, true, 0, Color3.new(1, 1, 1)
+	sp.TopSurface = Enum.SurfaceType.Studs
+	sp.Parent = folder
+
+	local baseData = { folder = folder, cf = cf, spawn = sp, slots = {}, owner = nil }
+	for r = 1, 2 do
+		for k = 1, 4 do
+			local lcf = cf * CFrame.new((k - 2.5) * 8, 1, r == 1 and 14 or 3)
+			part(folder, "Pad", Vector3.new(6, 0.4, 6), lcf * CFrame.new(0, 0.2, 0), Color3.fromRGB(235, 235, 235))
+			table.insert(baseData.slots, { cf = lcf * CFrame.new(0, 0.4, 0), base = baseData })
+		end
+	end
+
+	local signPart = part(folder, "CartelPos", Vector3.new(1, 1, 1), cf * CFrame.new(0, 12, 21), c)
+	signPart.Transparency, signPart.CanCollide = 1, false
+	baseData.label = billboard(signPart, "LIBRE", UDim2.fromOffset(260, 60), Vector3.new(0, 0, 0))
+	bases[i] = baseData
+end
+
+local function inBase(b, pos)
+	local lp = b.cf:PointToObjectSpace(pos)
+	return math.abs(lp.X) < 20 and math.abs(lp.Z) < 20
+end
+local function inAnyBase(pos)
+	for _, b in bases do
+		if inBase(b, pos) then return true end
+	end
+	return false
+end
+
+---------------------------------------------------------------------
+-- MODELOS (HUEVOS), ROBO Y ENTREGA
+---------------------------------------------------------------------
+local steal
+
+local function buildEgg(index, cf)
+	local d = MODELS[index]
+	local m = Instance.new("Model")
+	m.Name = d.name
+	local base = part(m, "Base", Vector3.new(4, 1, 4), cf * CFrame.new(0, 0.5, 0), Color3.fromRGB(80, 80, 90))
+	part(m, "Cuerpo", Vector3.new(3.4, 3.4, 3.4), cf * CFrame.new(0, 2.7, 0), d.color, Enum.PartType.Ball)
+	part(m, "Punta", Vector3.new(2.2, 2.2, 2.2), cf * CFrame.new(0, 4.3, 0), d.color:Lerp(Color3.new(1, 1, 1), 0.25), Enum.PartType.Ball)
+	for n, off in { Vector3.new(-1, 2.5, -1.4), Vector3.new(0.9, 3.2, -1.3), Vector3.new(0.2, 1.8, -1.6) } do
+		part(m, "Mancha" .. n, Vector3.new(0.7, 0.7, 0.7), cf * CFrame.new(off), Color3.new(1, 1, 1), Enum.PartType.Ball)
+	end
+	for _, p in m:GetChildren() do
+		p.CanCollide, p.Massless = false, true
+		if p ~= base then
+			p.Anchored = false
+			local w = Instance.new("WeldConstraint")
+			w.Part0, w.Part1, w.Parent = base, p, p
+		end
+	end
+	m.PrimaryPart = base
+	m:SetAttribute("Income", d.income)
+	billboard(base, d.name .. "\n+" .. d.income .. "/s", UDim2.fromOffset(170, 55), Vector3.new(0, 7, 0))
+	local pp = Instance.new("ProximityPrompt")
+	pp.Name, pp.ActionText, pp.ObjectText = "PromptRobar", "Robar", d.name
+	pp.HoldDuration, pp.MaxActivationDistance, pp.RequiresLineOfSight = 1, 10, false
+	pp.Parent = base
+	pp.Triggered:Connect(function(plr) steal(plr, m) end)
+	return m
+end
+
+local function placeModel(model, slot)
+	local b = model.Base
+	local cw = b:FindFirstChild("CarryWeld")
+	if cw then cw:Destroy() end
+	b.Anchored = true
+	b.AssemblyLinearVelocity = Vector3.zero
+	model:PivotTo(slot.cf * CFrame.new(0, 0.5, 0))
+	model.Parent = slot.base.folder
+	b.PromptRobar.Enabled = true
+end
+
+local function returnToOwner(model)
+	local inf = info[model]
+	if not inf then model:Destroy() return end
+	local owner = Players:GetPlayerByUserId(inf.ownerId)
+	local slot = inf.slot
+	inf.carried = false
+	if owner and slot and slot.model == model then
+		slot.away = nil
+		placeModel(model, slot)
+		notify(owner, model.Name .. " volvió a tu base", GREEN)
+	else
+		if slot and slot.model == model then slot.model, slot.away = nil, nil end
+		info[model] = nil
+		model:Destroy()
+	end
+end
+
+local function drop(plr)
+	local model = carrying[plr]
+	if not model then return end
+	carrying[plr] = nil
+	returnToOwner(model)
+end
+
+steal = function(player, model)
+	local inf = info[model]
+	if not inf or inf.carried or not model.Parent then return end
+	local hrp = getHRP(player)
+	if not hrp then return end
+	if inf.ownerId == player.UserId then notify(player, "No puedes robar tu propio modelo", RED) return end
+	if carrying[player] then notify(player, "Ya llevas un modelo", YELLOW) return end
+	if not playerBase[player] then notify(player, "No tienes base para guardarlo", RED) return end
+	if (hrp.Position - model.Base.Position).Magnitude > 16 then return end
+
+	inf.carried = true
+	if inf.slot then inf.slot.away = true end
+	carrying[player] = model
+	model.Base.Anchored = false
+	model.Parent = player.Character
+	model:PivotTo(hrp.CFrame * CFrame.new(0, 5, 0))
+	local w = Instance.new("WeldConstraint")
+	w.Name, w.Part0, w.Part1, w.Parent = "CarryWeld", hrp, model.Base, model.Base
+	model.Base.PromptRobar.Enabled = false
+
+	local owner = Players:GetPlayerByUserId(inf.ownerId)
+	notifyRemote:FireAllClients(player.DisplayName .. " robó " .. model.Name .. (owner and (" de " .. owner.DisplayName) or ""), RED)
+	notify(player, "Llevas un modelo: ¡vuelve a tu base antes de que el jefe te atrape!", YELLOW)
+end
+
+-- Entrega: si el ladrón llega a su base se queda con el modelo
+task.spawn(function()
+	while true do
+		task.wait(0.2)
+		for plr, model in carrying do
+			local b, hrp = playerBase[plr], getHRP(plr)
+			if b and hrp and inBase(b, hrp.Position) then
+				local free
+				for _, s in b.slots do
+					if not s.model then free = s break end
+				end
+				if free then
+					local inf = info[model]
+					if inf.slot then inf.slot.model, inf.slot.away = nil, nil end
+					free.model, inf.slot, inf.ownerId, inf.carried = model, free, plr.UserId, false
+					carrying[plr] = nil
+					placeModel(model, free)
+					notify(plr, "¡Conseguiste " .. model.Name .. "!", GREEN)
+				elseif os.clock() - (lastBuy[plr] or 0) > 3 then
+					lastBuy[plr] = os.clock()
+					notify(plr, "Tu base está llena, libera espacio", RED)
+				end
+			end
+		end
+	end
+end)
+
+---------------------------------------------------------------------
+-- COMPRAS E INGRESOS
+---------------------------------------------------------------------
+buyRemote.OnServerEvent:Connect(function(player, index)
+	if typeof(index) ~= "number" or index % 1 ~= 0 or index < 1 or index > #MODELS then return end
+	if os.clock() - (lastBuy[player] or 0) < 0.25 then return end
+	lastBuy[player] = os.clock()
+	if DataService.IsLoading(player) then notify(player, "Cargando tus datos...", YELLOW) return end
+	local b = playerBase[player]
+	local coins = player:FindFirstChild("leaderstats") and player.leaderstats:FindFirstChild("Monedas")
+	if not b or not coins then notify(player, "No tienes base", RED) return end
+	local d = MODELS[index]
+	if coins.Value < d.price then notify(player, "No tienes suficientes monedas", RED) return end
+	local slot
+	for _, s in b.slots do
+		if not s.model then slot = s break end
+	end
+	if not slot then notify(player, "Tu base está llena", RED) return end
+	coins.Value -= d.price
+	local model = buildEgg(index, slot.cf)
+	model.Parent = b.folder
+	slot.model = model
+	info[model] = { slot = slot, ownerId = player.UserId, carried = false }
+	notify(player, "Compraste " .. d.name, GREEN)
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(1)
+		for _, b in bases do
+			local owner = b.owner
+			if owner and owner.Parent then
+				local sum = 0
+				for _, s in b.slots do
+					if s.model and not s.away then sum += s.model:GetAttribute("Income") or 0 end
+				end
+				local st = owner:FindFirstChild("leaderstats")
+				if sum > 0 and st then st.Monedas.Value += sum end
+			end
+		end
+	end
+end)
+
+---------------------------------------------------------------------
+-- JEFE
+---------------------------------------------------------------------
+local BOSS_Y, SPEED, DETECT, CATCH = 3.9, 17, 45, 6
+local bossModel = Instance.new("Model")
+bossModel.Name = "Jefe"
+local bossBody = part(bossModel, "Cuerpo", Vector3.new(5, 7, 5), CFrame.new(0, BOSS_Y, 0), Color3.fromRGB(200, 30, 30))
+part(bossModel, "Cabeza", Vector3.new(4, 4, 4), CFrame.new(0, BOSS_Y + 5.5, 0), Color3.fromRGB(150, 20, 20))
+part(bossModel, "OjoIzq", Vector3.new(1, 1, 0.5), CFrame.new(-1, BOSS_Y + 6, -2.2), Color3.fromRGB(255, 255, 0))
+part(bossModel, "OjoDer", Vector3.new(1, 1, 0.5), CFrame.new(1, BOSS_Y + 6, -2.2), Color3.fromRGB(255, 255, 0))
+part(bossModel, "BrazoIzq", Vector3.new(2, 6, 2), CFrame.new(-3.5, BOSS_Y, 0), Color3.fromRGB(170, 25, 25))
+part(bossModel, "BrazoDer", Vector3.new(2, 6, 2), CFrame.new(3.5, BOSS_Y, 0), Color3.fromRGB(170, 25, 25))
+for _, p in bossModel:GetChildren() do p.CanCollide = false end
+bossModel.PrimaryPart = bossBody
+billboard(bossBody, "JEFE", UDim2.fromOffset(120, 40), Vector3.new(0, 10, 0), RED)
+bossModel.Parent = world
+
+local path = PathfindingService:CreatePath({ AgentRadius = 3, AgentHeight = 7, AgentCanJump = false })
+local positions, wpIndex, target = {}, 1, nil
+
+local function repath(goal)
+	local from = Vector3.new(bossBody.Position.X, 0.5, bossBody.Position.Z)
+	local ok = pcall(function() path:ComputeAsync(from, goal) end)
+	positions, wpIndex = {}, 2
+	if ok and path.Status == Enum.PathStatus.Success then
+		for _, wp in path:GetWaypoints() do table.insert(positions, wp.Position) end
+	else
+		positions, wpIndex = { goal }, 1
+	end
+end
+
+local function pickTarget()
+	local bpos = bossBody.Position
+	local best, bestScore = nil, math.huge
+	for _, plr in Players:GetPlayers() do
+		local hrp = getHRP(plr)
+		if hrp then
+			local dist = (hrp.Position - bpos).Magnitude
+			local score
+			if carrying[plr] then
+				score = dist - 10000
+			elseif dist < DETECT and not inAnyBase(hrp.Position) then
+				score = dist
+			end
+			if score and score < bestScore then best, bestScore = plr, score end
+		end
+	end
+	return best
+end
+
+local function catchPlayer(plr)
+	if os.clock() - (lastCatch[plr] or 0) < 3 then return end
+	lastCatch[plr] = os.clock()
+	local had = carrying[plr] ~= nil
+	drop(plr)
+	notify(plr, had and "¡El jefe te atrapó y perdiste el modelo!" or "¡El jefe te atrapó!", RED)
+	local b = playerBase[plr]
+	if b and plr.Character then
+		plr.Character:PivotTo(b.spawn.CFrame + Vector3.new(0, 4, 0))
+	end
+	target, positions, wpIndex = nil, {}, 1
+end
+
+task.spawn(function()
+	while true do
+		task.wait(0.4)
+		local t = pickTarget()
+		if t ~= target then
+			target = t
+			if t then notify(t, "¡El jefe te persigue!", RED) end
+		end
+		local hrp = target and getHRP(target)
+		if hrp then
+			repath(hrp.Position)
+		else
+			target = nil
+			positions, wpIndex = { Vector3.new(0, BOSS_Y, 0) }, 1
+		end
+	end
+end)
+
+RunService.Heartbeat:Connect(function(dt)
+	local cur = bossBody.Position
+	local goal = positions[wpIndex]
+	if goal then
+		local flat = Vector3.new(goal.X - cur.X, 0, goal.Z - cur.Z)
+		local dist = flat.Magnitude
+		local step = SPEED * dt
+		local dir = dist > 0.01 and flat.Unit or bossBody.CFrame.LookVector
+		local newPos
+		if dist <= step then
+			newPos = Vector3.new(goal.X, BOSS_Y, goal.Z)
+			wpIndex += 1
+		else
+			newPos = Vector3.new(cur.X, BOSS_Y, cur.Z) + dir * step
+		end
+		bossModel:PivotTo(CFrame.lookAt(newPos, newPos + dir))
+	end
+	if target then
+		local hrp = getHRP(target)
+		if hrp then
+			local p = bossBody.Position
+			local f = Vector3.new(hrp.Position.X - p.X, 0, hrp.Position.Z - p.Z)
+			if f.Magnitude < CATCH then catchPlayer(target) end
+		end
+	end
+end)
+
+---------------------------------------------------------------------
+-- JUGADORES, DINERO Y GUARDADO
+---------------------------------------------------------------------
+local function saveCoins(player)
+	local st = player:FindFirstChild("leaderstats")
+	local c = st and st:FindFirstChild("Monedas")
+	if c then DataService.Save(player, c.Value) end
+end
+
+local function onPlayerAdded(player)
+	-- Base primero (antes de que aparezca el personaje)
+	for _, b in bases do
+		if not b.owner then
+			b.owner = player
+			b.label.Text = "Base de " .. player.DisplayName
+			playerBase[player] = b
+			player.RespawnLocation = b.spawn
+			break
+		end
+	end
+	if not playerBase[player] then
+		task.defer(notify, player, "No hay bases libres (máximo 6 jugadores)", RED)
+	end
+
+	local stats = Instance.new("Folder")
+	stats.Name = "leaderstats"
+	local coins = Instance.new("IntValue")
+	coins.Name, coins.Value = "Monedas", 100
+	coins.Parent = stats
+	stats.Parent = player
+
+	task.spawn(function()
+		local value = DataService.Load(player)
+		if player.Parent then coins.Value = value end
+	end)
+
+	local function hook(char)
+		local hum = char:WaitForChild("Humanoid", 10)
+		if hum then hum.Died:Connect(function() drop(player) end) end
+	end
+	player.CharacterAdded:Connect(hook)
+	player.CharacterRemoving:Connect(function() drop(player) end)
+	if player.Character then task.spawn(hook, player.Character) end
+end
+
+local function onPlayerRemoving(player)
+	drop(player)
+	saveCoins(player)
+	local b = playerBase[player]
+	if b then
+		for _, s in b.slots do
+			local m = s.model
+			if m then
+				if s.away then
+					if info[m] then info[m].slot = nil end
+				else
+					info[m] = nil
+					m:Destroy()
+				end
+				s.model, s.away = nil, nil
+			end
+		end
+		b.owner = nil
+		b.label.Text = "LIBRE"
+		playerBase[player] = nil
+	end
+	DataService.Clear(player)
+	lastBuy[player], lastCatch[player] = nil, nil
+end
+
+Players.PlayerAdded:Connect(onPlayerAdded)
+Players.PlayerRemoving:Connect(onPlayerRemoving)
+for _, p in Players:GetPlayers() do task.spawn(onPlayerAdded, p) end
+
+task.spawn(function()
+	while true do
+		task.wait(60)
+		for _, p in Players:GetPlayers() do saveCoins(p) end
+	end
+end)
+
+game:BindToClose(function()
+	for _, p in Players:GetPlayers() do saveCoins(p) end
+end)
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX32"><Properties><string name="Name">DataService</string><ProtectedString name="Source"><![CDATA[-- DataService: guarda y carga las monedas con DataStoreService (seguro con pcall).
+local DataStoreService = game:GetService("DataStoreService")
+
+local DataService = {}
+local DEFAULT_COINS = 100
+local state = {} -- [jugador] = "loading" | "ok" | "fail"
+local store
+
+local okStore, result = pcall(function()
+	return DataStoreService:GetDataStore("EggGameCoinsV1")
+end)
+if okStore then
+	store = result
+else
+	warn("[DataService] No se pudo abrir el DataStore: " .. tostring(result))
+end
+
+function DataService.Load(player)
+	state[player] = "loading"
+	local value, ok = DEFAULT_COINS, false
+	if store then
+		local success, data = pcall(function()
+			return store:GetAsync("p" .. player.UserId)
+		end)
+		if success then
+			ok = true
+			if typeof(data) == "number" then value = data end
+		else
+			warn("[DataService] No se pudo cargar (se juega sin guardar): " .. tostring(data))
+		end
+	end
+	state[player] = ok and "ok" or "fail"
+	return value
+end
+
+function DataService.Save(player, value)
+	if state[player] ~= "ok" or not store then return end
+	local success, err = pcall(function()
+		store:SetAsync("p" .. player.UserId, value)
+	end)
+	if not success then warn("[DataService] No se pudo guardar: " .. tostring(err)) end
+end
+
+function DataService.IsLoading(player)
+	return state[player] == "loading"
+end
+
+function DataService.Clear(player)
+	state[player] = nil
+end
+
+return DataService
+]]></ProtectedString></Properties></Item></Item><Item class="Folder" referent="RBX34"><Properties><string name="Name">ReplicatedStorage</string></Properties><Item class="Folder" referent="RBX29"><Properties><string name="Name">Remotes</string></Properties><Item class="RemoteEvent" referent="RBX27"><Properties><string name="Name">BuyModel</string></Properties></Item><Item class="RemoteEvent" referent="RBX28"><Properties><string name="Name">Notify</string></Properties></Item></Item><Item class="Folder" referent="RBX26"><Properties><string name="Name">ModelDefs</string></Properties><Item class="Configuration" referent="RBX5"><Properties><string name="Name">1</string></Properties><Item class="StringValue" referent="RBX1"><Properties><string name="Name">Nombre</string><string name="Value">Huevo Verde</string></Properties></Item><Item class="IntValue" referent="RBX2"><Properties><string name="Name">Precio</string><int64 name="Value">100</int64></Properties></Item><Item class="IntValue" referent="RBX3"><Properties><string name="Name">Ingreso</string><int64 name="Value">1</int64></Properties></Item><Item class="Color3Value" referent="RBX4"><Properties><string name="Name">Color</string><Color3 name="Value"><R>0.3529</R><G>0.7843</G><B>0.3529</B></Color3></Properties></Item></Item><Item class="Configuration" referent="RBX10"><Properties><string name="Name">2</string></Properties><Item class="StringValue" referent="RBX6"><Properties><string name="Name">Nombre</string><string name="Value">Huevo Azul</string></Properties></Item><Item class="IntValue" referent="RBX7"><Properties><string name="Name">Precio</string><int64 name="Value">250</int64></Properties></Item><Item class="IntValue" referent="RBX8"><Properties><string name="Name">Ingreso</string><int64 name="Value">3</int64></Properties></Item><Item class="Color3Value" referent="RBX9"><Properties><string name="Name">Color</string><Color3 name="Value"><R>0.2745</R><G>0.5490</G><B>1.0000</B></Color3></Properties></Item></Item><Item class="Configuration" referent="RBX15"><Properties><string name="Name">3</string></Properties><Item class="StringValue" referent="RBX11"><Properties><string name="Name">Nombre</string><string name="Value">Huevo Morado</string></Properties></Item><Item class="IntValue" referent="RBX12"><Properties><string name="Name">Precio</string><int64 name="Value">600</int64></Properties></Item><Item class="IntValue" referent="RBX13"><Properties><string name="Name">Ingreso</string><int64 name="Value">8</int64></Properties></Item><Item class="Color3Value" referent="RBX14"><Properties><string name="Name">Color</string><Color3 name="Value"><R>0.6667</R><G>0.3529</G><B>1.0000</B></Color3></Properties></Item></Item><Item class="Configuration" referent="RBX20"><Properties><string name="Name">4</string></Properties><Item class="StringValue" referent="RBX16"><Properties><string name="Name">Nombre</string><string name="Value">Huevo Rojo</string></Properties></Item><Item class="IntValue" referent="RBX17"><Properties><string name="Name">Precio</string><int64 name="Value">1500</int64></Properties></Item><Item class="IntValue" referent="RBX18"><Properties><string name="Name">Ingreso</string><int64 name="Value">20</int64></Properties></Item><Item class="Color3Value" referent="RBX19"><Properties><string name="Name">Color</string><Color3 name="Value"><R>0.9412</R><G>0.2745</G><B>0.2745</B></Color3></Properties></Item></Item><Item class="Configuration" referent="RBX25"><Properties><string name="Name">5</string></Properties><Item class="StringValue" referent="RBX21"><Properties><string name="Name">Nombre</string><string name="Value">Huevo Dorado</string></Properties></Item><Item class="IntValue" referent="RBX22"><Properties><string name="Name">Precio</string><int64 name="Value">4000</int64></Properties></Item><Item class="IntValue" referent="RBX23"><Properties><string name="Name">Ingreso</string><int64 name="Value">60</int64></Properties></Item><Item class="Color3Value" referent="RBX24"><Properties><string name="Name">Color</string><Color3 name="Value"><R>1.0000</R><G>0.7843</G><B>0.1569</B></Color3></Properties></Item></Item></Item></Item><Item class="Folder" referent="RBX37"><Properties><string name="Name">StarterGui</string></Properties><Item class="ScreenGui" referent="RBX36"><Properties><string name="Name">JuegoUI</string><bool name="ResetOnSpawn">false</bool></Properties><Item class="LocalScript" referent="RBX35"><Properties><string name="Name">UIClient</string><ProtectedString name="Source"><![CDATA[-- UIClient: dinero, tienda (5 modelos) y avisos. Botones grandes para móvil.
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local player = Players.LocalPlayer
+local gui = script.Parent
+local remotes = RS:WaitForChild("Remotes")
+local defs = RS:WaitForChild("ModelDefs")
+local coins = player:WaitForChild("leaderstats"):WaitForChild("Monedas")
+
+local STUDS = "rbxassetid://6372755229"
+local BLACK = Color3.new(0, 0, 0)
+
+local function mk(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in props do o[k] = v end
+	o.Parent = parent
+	return o
+end
+local function round(p, r) mk("UICorner", { CornerRadius = UDim.new(0, r or 10) }, p) end
+local function outline(p, t) mk("UIStroke", { Thickness = t or 3, Color = BLACK, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, p) end
+local function studs(p)
+	local i = mk("ImageLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = STUDS, ImageTransparency = 0.75,
+		ScaleType = Enum.ScaleType.Tile, TileSize = UDim2.fromOffset(40, 40), ZIndex = 1,
+	}, p)
+	round(i)
+end
+local function label(parent, text, size, pos, textSize)
+	return mk("TextLabel", {
+		BackgroundTransparency = 1, Size = size, Position = pos or UDim2.new(), Text = text,
+		TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.FredokaOne, TextSize = textSize or 22,
+		TextStrokeTransparency = 0, ZIndex = 3,
+	}, parent)
+end
+local function button(parent, text, color, size, pos)
+	local b = mk("TextButton", {
+		Size = size, Position = pos or UDim2.new(), BackgroundColor3 = color, Text = text,
+		TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.FredokaOne, TextSize = 22,
+		TextStrokeTransparency = 0, ZIndex = 3,
+	}, parent)
+	round(b, 8)
+	outline(b, 3)
+	return b
+end
+
+-- Dinero
+local money = mk("Frame", {
+	Size = UDim2.fromOffset(230, 52), Position = UDim2.new(0.5, 0, 0, 10),
+	AnchorPoint = Vector2.new(0.5, 0), BackgroundColor3 = Color3.fromRGB(255, 200, 60),
+}, gui)
+round(money) outline(money) studs(money)
+local moneyLabel = label(money, "", UDim2.fromScale(1, 1), nil, 26)
+local function updateMoney() moneyLabel.Text = "Monedas: " .. coins.Value end
+updateMoney()
+
+-- Avisos
+local toast = label(gui, "", UDim2.fromOffset(380, 48), UDim2.new(0.5, 0, 0, 70), 20)
+toast.AnchorPoint = Vector2.new(0.5, 0)
+toast.BackgroundTransparency = 0
+toast.TextWrapped = true
+toast.Visible = false
+round(toast) outline(toast, 3)
+local toastId = 0
+remotes:WaitForChild("Notify").OnClientEvent:Connect(function(text, color)
+	toastId += 1
+	local mine = toastId
+	toast.Text = text
+	toast.BackgroundColor3 = (color or Color3.fromRGB(255, 200, 60)):Lerp(BLACK, 0.35)
+	toast.Visible = true
+	task.delay(3.5, function()
+		if toastId == mine then toast.Visible = false end
+	end)
+end)
+
+-- Tienda
+local shopBtn = button(gui, "TIENDA", Color3.fromRGB(70, 210, 90), UDim2.fromOffset(140, 62), UDim2.new(0, 12, 1, -76))
+studs(shopBtn)
+
+local shop = mk("Frame", {
+	Size = UDim2.new(0.9, 0, 0, 380), Position = UDim2.fromScale(0.5, 0.5), AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundColor3 = Color3.fromRGB(60, 140, 255), Visible = false,
+}, gui)
+mk("UISizeConstraint", { MaxSize = Vector2.new(420, 380) }, shop)
+round(shop, 14) outline(shop, 4) studs(shop)
+label(shop, "TIENDA", UDim2.new(1, -70, 0, 50), UDim2.fromOffset(10, 5), 30)
+local closeBtn = button(shop, "X", Color3.fromRGB(240, 70, 70), UDim2.fromOffset(52, 42), UDim2.new(1, -60, 0, 8))
+
+local scroll = mk("ScrollingFrame", {
+	Size = UDim2.new(1, -20, 1, -70), Position = UDim2.fromOffset(10, 60), BackgroundTransparency = 1,
+	BorderSizePixel = 0, ScrollBarThickness = 8, CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 3,
+}, shop)
+mk("UIListLayout", { Padding = UDim.new(0, 8) }, scroll)
+
+local buttons, prices = {}, {}
+for i = 1, #defs:GetChildren() do
+	local d = defs:WaitForChild(tostring(i))
+	local price, income = d:WaitForChild("Precio").Value, d:WaitForChild("Ingreso").Value
+	prices[i] = price
+	local row = mk("Frame", { Size = UDim2.new(1, -10, 0, 78), BackgroundColor3 = Color3.fromRGB(255, 200, 60), ZIndex = 3 }, scroll)
+	round(row) outline(row) studs(row)
+	local info = label(row, d:WaitForChild("Nombre").Value .. "\n+" .. income .. "/s  ·  " .. price .. " monedas",
+		UDim2.new(1, -140, 1, 0), UDim2.fromOffset(8, 0), 18)
+	info.TextXAlignment = Enum.TextXAlignment.Left
+	info.TextWrapped = true
+	local buy = button(row, "COMPRAR", Color3.fromRGB(70, 210, 90), UDim2.fromOffset(120, 54), UDim2.new(1, -128, 0.5, -27))
+	buy.Activated:Connect(function() remotes.BuyModel:FireServer(i) end)
+	buttons[i] = buy
+end
+
+local function refresh()
+	for i, b in buttons do
+		b.BackgroundColor3 = coins.Value >= prices[i] and Color3.fromRGB(70, 210, 90) or Color3.fromRGB(150, 150, 150)
+	end
+end
+refresh()
+coins.Changed:Connect(function() updateMoney() refresh() end)
+
+shopBtn.Activated:Connect(function() shop.Visible = not shop.Visible end)
+closeBtn.Activated:Connect(function() shop.Visible = false end)
+]]></ProtectedString></Properties></Item></Item></Item></Item></roblox>
